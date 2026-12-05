@@ -29,8 +29,21 @@
     var line = u.username + ' / ' + pw;
     el.querySelector('div[dir=ltr]').textContent = line;
     el.querySelector('[data-act=copy]').onclick = function () {
-      try { navigator.clipboard.writeText(line); } catch (e) {}
-      if (typeof showToast === 'function') showToast('✅ اتنسخ');
+      var box = el.querySelector('div[dir=ltr]');
+      var done = function () { if (typeof showToast === 'function') showToast('✅ اتنسخ'); };
+      var manual = function () {
+        try {
+          var r = document.createRange(); r.selectNodeContents(box);
+          var s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+          if (document.execCommand('copy')) { done(); return; }
+        } catch (e) {}
+        if (typeof showToast === 'function') showToast('اختار النص وانسخه يدوي');
+      };
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(line).then(done, manual);
+        } else manual();
+      } catch (e) { manual(); }
     };
     el.querySelector('[data-act=close]').onclick = function () {
       el.querySelector('div[dir=ltr]').textContent = '';
