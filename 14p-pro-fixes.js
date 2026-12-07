@@ -532,6 +532,7 @@
     try { injectMaintFields(); } catch (e) {}
     try { hookTreasuryFilters(); } catch (e) {}
     try { if (typeof updateKPIsAndAlerts === "function") pruneNotifications(); } catch (e) {}
+    try { setInterval(function () { try { decorateCatalog(); } catch (e) {} try { decorateGrid(); } catch (e) {} try { decorateLedger(); } catch (e) {} }, 1500); } catch (e) {}
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
