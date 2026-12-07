@@ -229,6 +229,253 @@
           td2.classList.add("pf-maint-cell");
         });
       }
+   Everything is wrapped so a failure here can never stop the base app from working. */
+(function () {
+  "use strict";
+  if (window.__proFixes) return;
+  window.__proFixes = true;
+
+  function $(id) { return document.getElementById(id); }
+  function toast(m) { try { showToast(m); } catch (e) {} }
+  function todayStr() { try { return cairoDateStr(); } catch (e) { var d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); } }
+  function who() { try { return currentUser ? (currentUser.fullName || currentUser.username) : ""; } catch (e) { return ""; } }
+  function admin() { try { return isAdminSession(); } catch (e) { return false; } }
+  function findB(id) { try { return (appDB.bookings || []).find(function (x) { return x.id === id; }); } catch (e) { return null; } }
+  function manage(b) { try { return canManageBooking(b); } catch (e) { return false; } }
+  function num(n) { return (Number(n) || 0).toLocaleString("en-US"); }
+
+  async function patchBooking(id, mut, note) {
+    var b = findB(id);
+    if (!b) return false;
+    var copy = JSON.parse(JSON.stringify(b));
+    var updated = Object.assign({}, b);
+    mut(updated);
+    try {
+      await saveSingleBookingCloud(updated, 0, note);
+      Object.keys(b).forEach(function (k) { if (!(k in updated)) delete b[k]; });
+      Object.assign(b, updated);
+      try { refreshAllUI(); } catch (e) {}
+      return true;
+    } catch (e) {
+      Object.assign(b, copy);
+      toast("❌ " + (e && e.message ? e.message : "خطأ"));
+      return false;
+    }
+  }
+
+  /* ---------- modal shell ---------- */
+  function ensureModal() {
+    var w = $("pfModalWrap");
+    if (w) return w;
+    w = document.createElement("div");
+    w.id = "pfModalWrap";
+    w.className = "pf-wrap";
+    w.innerHTML = '<div class="pf-card" id="pfCard"></div>';
+    document.body.appendChild(w);
+    return w;
+  }
+  function openModal(html) {
+    var w = ensureModal();
+    $("pfCard").innerHTML = html;
+    w.style.display = "flex";
+  }
+  window.pfCloseModal = function () { var w = $("pfModalWrap"); if (w) { w.style.display = "none"; $("pfCard").innerHTML = ""; } };
+
+  function btn(color, label, onclick) {
+    return '<button type="button" class="btn-submit" style="background:' + color + ';margin-top:6px;font-size:11.5px;" onclick="' + onclick + '">' + label + '</button>';
+  }
+
+  /* ---------- 1) cancel instead of delete ---------- */
+  window.openCancelBookingModal = function (id) {
+    var b = findB(id);
+    if (!b) return;
+    openModal(
+      '<h3 class="pf-h3">🚫 إلغاء حجز</h3>' +
+      '<div class="pf-sub">' + esc(b.clientName || "") + ' · ' + esc(b.village || "") + ' - ' + esc(b.chaletName || "") + ' · ' + esc(b.receiptNumber || "") + '</div>' +
+      '<label class="pf-lb">سبب الإلغاء</label>' +
+      '<select id="pfCancelReason" class="pf-inp">' +
+      '<option value="العميل لغى">العميل لغى</option>' +
+      '<option value="دبل حجز">دبل حجز</option>' +
+      '<option value="غلط في البيانات">غلط في البيانات</option>' +
+      '<option value="ظروف أخرى">ظروف أخرى</option>' +
+      '</select>' +
+      '<label class="pf-lb">حالة المبلغ</label>' +
+      '<select id="pfCancelMoney" class="pf-inp">' +
+      '<option value="مفيش فلوس اتدفعت">مفيش فلوس اتدفعت</option>' +
+      '<option value="اترد كامل">اترد كامل</option>' +
+      '<option value="اترد جزء">اترد جزء</option>' +
+      '<option value="العربون راح">العربون راح</option>' +
+      '</select>' +
+      '<label class="pf-lb">ملاحظة (اختياري)</label>' +
+      '<input id="pfCancelNote" class="pf-inp" type="text" placeholder="تفاصيل إضافية"/>' +
+      '<div class="pf-actions">' +
+      '<button type="button" class="pf-ok" onclick="pfConfirmCancel(\'' + id + '\')">تأكيد الإلغاء</button>' +
+      '<button type="button" class="pf-no" onclick="pfCloseModal()">رجوع</button>' +
+      '</div>' +
+      (admin() ? '<div class="pf-danger"><button type="button" onclick="pfHardDelete(\'' + id + '\')">🗑️ حذف نهائي (مش هيفضل في السجل)</button></div>' : '')
+    );
+  };
+
+  window.pfConfirmCancel = async function (id) {
+    var reason = ($("pfCancelReason") || {}).value || "ظروف أخرى";
+    var moneyState = ($("pfCancelMoney") || {}).value || "";
+    var note = (($("pfCancelNote") || {}).value || "").trim();
+    window.pfCloseModal();
+    var ok = await patchBooking(id, function (u) {
+      u.status = "cancelled";
+      u.cancelReason = reason;
+      u.cancelMoneyState = moneyState;
+      u.cancelNote = note;
+      u.cancelledAt = Date.now();
+      u.cancelledBy = who();
+      u.holdExpiresAt = null;
+    }, " - إلغاء حجز (" + reason + ")");
+    if (ok) toast("✅ الحجز اتلغى وفضل في السجل");
+  };
+
+  window.pfHardDelete = function (id) {
+    window.pfCloseModal();
+    if (typeof deleteBookingById === "function") deleteBookingById(id);
+  };
+
+  /* ---------- 4) record a partial payment ---------- */
+  window.openPaymentModal = function (id) {
+    var b = findB(id);
+    if (!b) return;
+    openModal(
+      '<h3 class="pf-h3">💰 تسجيل دفعة</h3>' +
+      '<div class="pf-sub">' + esc(b.clientName || "") + ' · الإجمالي ' + num(b.total) + ' · المدفوع ' + num(b.deposit) + ' · الباقي ' + num(b.remaining) + '</div>' +
+      '<label class="pf-lb">المبلغ</label>' +
+      '<input id="pfPayAmount" class="pf-inp" type="number" min="1" value="' + (Number(b.remaining) || 0) + '"/>' +
+      '<label class="pf-lb">طريقة الدفع</label>' +
+      '<select id="pfPayMethod" class="pf-inp">' +
+      '<option value="كاش">كاش</option>' +
+      '<option value="فودافون كاش">فودافون كاش</option>' +
+      '<option value="إنستاباي">إنستاباي</option>' +
+      '<option value="تحويل بنكي">تحويل بنكي</option>' +
+      '</select>' +
+      pfReceiptField("pfPay", "لو العميل دفع بتحويل أو فودافون كاش، ارفع صورة الإيصال.") +
+      '<div class="pf-actions">' +
+      '<button type="button" class="pf-ok" onclick="pfConfirmPayment(\'' + id + '\')">حفظ الدفعة</button>' +
+      '<button type="button" class="pf-no" onclick="pfCloseModal()">رجوع</button>' +
+      '</div>'
+    );
+    pfWirePicker("pfPayRcpt", "pfPayRcptNote", "pay");
+  };
+
+  window.pfConfirmPayment = async function (id) {
+    var amt = Number((($("pfPayAmount") || {}).value || 0));
+    var method = ($("pfPayMethod") || {}).value || "كاش";
+    if (!(amt > 0)) { toast("اكتب مبلغ صح"); return; }
+    window.pfCloseModal();
+    var rc = pfHolder("pay");
+    var pay = { amount: amt, method: method, at: Date.now(), by: who() };
+    if (rc.data) { pay.receipt = rc.data; pay.receiptName = rc.name; pay.receiptType = rc.type; }
+    rc.data = ""; rc.name = ""; rc.type = "";
+    var ok = await patchBooking(id, function (u) {
+      u.deposit = (Number(u.deposit) || 0) + amt;
+      u.remaining = Math.max(0, (Number(u.total) || 0) - u.deposit);
+      u.payments = (u.payments || []).concat([pay]);
+    }, " - تسجيل دفعة " + amt + " (" + method + ")");
+    if (ok) toast("✅ اتسجلت دفعة " + num(amt) + " ج.م");
+  };
+
+  /* ---------- 2) check-in / check-out / cleaning ---------- */
+  window.doCheckIn = async function (id) {
+    var ok = await patchBooking(id, function (u) { u.checkedInAt = Date.now(); u.checkedInBy = who(); }, " - تسجيل دخول");
+    if (ok) toast("✅ اتسجل دخول العميل");
+  };
+  window.doCheckOut = async function (id) {
+    var ok = await patchBooking(id, function (u) { u.checkedOutAt = Date.now(); u.checkedOutBy = who(); u.cleaningNeeded = true; u.cleaningDone = false; }, " - تسجيل خروج");
+    if (ok) toast("✅ اتسجل الخروج — الشاليه محتاج تنظيف");
+  };
+  window.markCleaned = async function (id) {
+    var ok = await patchBooking(id, function (u) { u.cleaningDone = true; u.cleaningDoneAt = Date.now(); }, " - تم التنظيف");
+    if (ok) toast("✅ الشاليه بقى جاهز");
+  };
+
+  /* ---------- booking card: extra buttons + cancel instead of delete ---------- */
+  window.pfShowPayReceipt = function (id) {
+    var b = findB(id);
+    if (!b) return;
+    var pays = (b.payments || []).filter(function (p) { return p && p.receipt; });
+    if (!pays.length) { toast("مفيش إيصال مرفوع للحجز ده"); return; }
+    var p = pays[pays.length - 1];
+    pfShowFile({ data: p.receipt, name: p.receiptName, type: p.receiptType }, "إيصال دفعة " + num(p.amount) + " ج.م");
+  };
+
+  function decorateCard(h, b) {
+    var extra = "";
+    var t = todayStr();
+    if (b.status !== "cancelled" && manage(b)) {
+      if ((Number(b.remaining) || 0) > 0) extra += btn("#16a34a", "💰 تسجيل دفعة", "openPaymentModal('" + b.id + "')");
+      if (b.status !== "hold" && b.startDate <= t && !b.checkedInAt) extra += btn("#0ea5e9", "✅ تسجيل دخول", "doCheckIn('" + b.id + "')");
+      if (b.checkedInAt && !b.checkedOutAt) extra += btn("#f59e0b", "🚪 تسجيل خروج", "doCheckOut('" + b.id + "')");
+      if (b.cleaningNeeded && !b.cleaningDone) extra += btn("#7c3aed", "🧹 تم التنظيف", "markCleaned('" + b.id + "')");
+    }
+    var paysRcpt = (b.payments || []).filter(function (p) { return p && p.receipt; });
+    if (paysRcpt.length) extra += btn("#475569", "📎 إيصال الدفع", "pfShowPayReceipt('" + b.id + "')");
+    if (b.status === "cancelled") {
+      extra += '<div class="pf-cancel-note">🚫 ملغي — ' + esc(b.cancelReason || "") + ' · ' + esc(b.cancelMoneyState || "") + (b.cancelNote ? ' · ' + esc(b.cancelNote) : "") + '</div>';
+    }
+    h = h.replace(/<button[^>]*onclick="deleteBookingById\('([^']+)'\)"[^>]*>[\s\S]*?<\/button>/g, function (m, id) {
+      if (b.status === "cancelled") return "";
+      return btn("#dc2626", "🚫 إلغاء الحجز", "openCancelBookingModal('" + id + "')");
+    });
+    return h + extra;
+  }
+  var _card = window.buildBookingCardHTML;
+  if (typeof _card === "function") {
+    window.buildBookingCardHTML = function (b, photos) {
+      var h = _card.apply(this, arguments);
+      try { return decorateCard(h, b); } catch (e) { return h; }
+    };
+  }
+
+  /* ---------- grid: hide cancelled, show cleaning + maintenance ---------- */
+  function decorateGrid() {
+    var table = $("mainCalendarTable");
+    if (!table) return;
+    var heads = table.querySelectorAll("thead tr:nth-child(2) th");
+    var colOf = {}, i;
+    for (i = 0; i < heads.length; i++) colOf[(heads[i].textContent || "").trim()] = i + 2;
+    var chalets = appDB.chalets || [];
+    var chById = {};
+    chalets.forEach(function (c) { chById[c.id] = c.name; });
+    var maintIds = {};
+    (appDB.maintenanceTickets || []).forEach(function (t) {
+      if (t.status === "open" && t.chaletId && t.chaletId !== "office" && t.chaletId !== "other") maintIds[t.chaletId] = true;
+    });
+    for (i = 0; i < heads.length; i++) {
+      var nm = (heads[i].textContent || "").trim();
+      var ch = chalets.filter(function (c) { return c.name === nm; })[0];
+      if (ch && maintIds[ch.id] && (heads[i].textContent || "").indexOf("🔧") < 0) heads[i].textContent = "🔧 " + nm;
+    }
+    var rows = table.querySelectorAll("tbody tr");
+    var cleaning = (appDB.bookings || []).filter(function (b) { return b.status !== "cancelled" && b.cleaningNeeded && !b.cleaningDone && b.endDate; });
+    Array.prototype.forEach.call(rows, function (tr) {
+      var d = tr.getAttribute("data-date");
+      cleaning.forEach(function (b) {
+        if (b.endDate !== d) return;
+        var idx = colOf[chById[b.chaletId]];
+        if (!idx) return;
+        var td = tr.children[idx];
+        if (!td || td.querySelector(".pf-clean")) return;
+        td.classList.add("pf-clean-cell");
+        var s = document.createElement("span");
+        s.className = "pf-clean";
+        s.textContent = "🧹";
+        td.appendChild(s);
+      });
+      if (Object.keys(maintIds).length) {
+        Object.keys(maintIds).forEach(function (cid) {
+          var idx2 = colOf[chById[cid]];
+          if (!idx2) return;
+          var td2 = tr.children[idx2];
+          if (!td2 || td2.classList.contains("booked-cell")) return;
+          td2.classList.add("pf-maint-cell");
+        });
+      }
     });
   }
   var _grid = window.renderCalendarGrid;
@@ -383,8 +630,14 @@
     });
   }
 
-  /* ---------- 11) maintenance: who fixes it + before/after photos ---------- */
-  var pfBefore = "", pfAfter = "";
+  /* ---------- 11) invoice / payment-receipt attachments (maintenance + payments) ---------- */
+  var pfRcpt = {};
+
+  function pfHolder(k) {
+    if (!pfRcpt[k]) pfRcpt[k] = { data: "", name: "", type: "" };
+    return pfRcpt[k];
+  }
+
   function readImg(file, cb) {
     var fr = new FileReader();
     fr.onload = function () {
@@ -404,6 +657,95 @@
     fr.readAsDataURL(file);
   }
 
+  function pfWirePicker(inputId, noteId, key) {
+    var el = $(inputId);
+    if (!el) return;
+    var note = $(noteId);
+    var h = pfHolder(key);
+    h.data = ""; h.name = ""; h.type = "";
+    el.addEventListener("change", function () {
+      h.data = ""; h.name = ""; h.type = "";
+      var f = this.files && this.files[0];
+      if (!f) return;
+      function done(data, name, type) {
+        if (!data) return;
+        if (data.length > 750000) {
+          if (note) { note.textContent = "الملف كبير أوي، اختار ملف أصغر (تحت 700 كيلو)."; note.style.color = "#b91c1c"; }
+          return;
+        }
+        h.data = data; h.name = name; h.type = type;
+        if (note) { note.textContent = "✅ اتقرأ: " + name; note.style.color = "#0f766e"; }
+      }
+      if ((f.type || "").indexOf("image/") === 0) {
+        readImg(f, function (d) { done(d, f.name, "image"); });
+      } else {
+        var fr = new FileReader();
+        fr.onload = function () { done(fr.result, f.name, f.type || "application/pdf"); };
+        fr.readAsDataURL(f);
+      }
+    });
+  }
+
+  function pfBlobUrl(dataUrl) {
+    try {
+      var parts = dataUrl.split(","), m = parts[0].match(/:(.*?);/), bin = atob(parts[1]);
+      var arr = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return URL.createObjectURL(new Blob([arr], { type: m ? m[1] : "application/octet-stream" }));
+    } catch (e) { return dataUrl; }
+  }
+
+  function pfShowFile(obj, title) {
+    if (!obj || !obj.data) return;
+    var old = $("pfReceiptModal"); if (old) old.remove();
+    var ov = document.createElement("div");
+    ov.id = "pfReceiptModal";
+    ov.style.cssText = "position:fixed;inset:0;background:rgba(15,23,42,.8);z-index:99999;display:flex;align-items:center;justify-content:center;padding:18px;";
+    var card = document.createElement("div");
+    card.style.cssText = "background:#fff;border-radius:14px;padding:12px;max-width:94vw;box-shadow:0 20px 60px rgba(0,0,0,.45);";
+    var bar = document.createElement("div");
+    bar.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;";
+    var ttl = document.createElement("b");
+    ttl.style.cssText = "font-size:14px;color:#0f172a;";
+    ttl.textContent = (title || "فاتورة / إيصال الدفع") + (obj.name ? " — " + obj.name : "");
+    var btns = document.createElement("span");
+    var dl = document.createElement("a");
+    dl.className = "btn-hdr";
+    dl.style.cssText = "text-decoration:none;margin-inline-end:6px;";
+    dl.textContent = "⬇ تحميل";
+    dl.href = obj.data;
+    dl.setAttribute("download", (obj.name || "receipt").replace(/[<>"']/g, ""));
+    var cl = document.createElement("button");
+    cl.className = "btn-hdr"; cl.type = "button"; cl.textContent = "✖ قفل";
+    cl.onclick = function () { ov.remove(); };
+    btns.appendChild(dl); btns.appendChild(cl);
+    bar.appendChild(ttl); bar.appendChild(btns);
+    card.appendChild(bar);
+    var isImg = (obj.type || "").indexOf("image") === 0 || (obj.data || "").indexOf("data:image") === 0;
+    var url = pfBlobUrl(obj.data);
+    var body;
+    if (isImg) {
+      body = document.createElement("img");
+      body.style.cssText = "max-width:88vw;max-height:78vh;border-radius:10px;background:#fff;display:block;";
+      body.src = url;
+    } else {
+      body = document.createElement("iframe");
+      body.style.cssText = "width:min(860px,90vw);height:78vh;border:0;border-radius:10px;background:#fff;display:block;";
+      body.src = url;
+    }
+    card.appendChild(body);
+    ov.appendChild(card);
+    ov.addEventListener("click", function (e) { if (e.target === ov) ov.remove(); });
+    document.body.appendChild(ov);
+  }
+
+  function pfReceiptField(prefix, note) {
+    return '<div class="form-group"><label>فاتورة / إيصال الدفع</label>' +
+      '<input class="form-control" id="' + prefix + 'Rcpt" type="file" accept="image/*,application/pdf"/>' +
+      '<div id="' + prefix + 'RcptNote" style="font-size:11px;color:#64748b;margin-top:3px;line-height:1.6;">' + note + '</div></div>';
+  }
+
+  /* --- maintenance form fields --- */
   function injectMaintFields() {
     if ($("pfMaintAssigned")) return;
     var pri = $("maintPriorityInp");
@@ -413,12 +755,9 @@
     var wrap = document.createElement("div");
     wrap.innerHTML =
       '<div class="form-group"><label>المسؤول عن الإصلاح</label><input class="form-control" id="pfMaintAssigned" type="text" placeholder="اسم اللي هيصلح"/></div>' +
-      '<div class="form-group"><label>صورة قبل</label><input class="form-control" id="pfMaintBefore" type="file" accept="image/*"/></div>' +
-      '<div class="form-group"><label>صورة بعد</label><input class="form-control" id="pfMaintAfter" type="file" accept="image/*"/></div>';
+      pfReceiptField("pfMaint", "ارفع صورة الفاتورة أو إيصال الدفع، أو ملف PDF.");
     while (wrap.firstChild) host.parentNode.insertBefore(wrap.firstChild, host.nextSibling);
-    var b1 = $("pfMaintBefore"), b2 = $("pfMaintAfter");
-    if (b1) b1.addEventListener("change", function () { if (this.files && this.files[0]) readImg(this.files[0], function (d) { pfBefore = d; }); });
-    if (b2) b2.addEventListener("change", function () { if (this.files && this.files[0]) readImg(this.files[0], function (d) { pfAfter = d; }); });
+    pfWirePicker("pfMaintRcpt", "pfMaintRcptNote", "maint");
   }
 
   var _addMaint = window.addMaintenanceTicket;
@@ -429,15 +768,15 @@
       try {
         var created = (appDB.maintenanceTickets || []).filter(function (t) { return before.indexOf(t.id) < 0; })[0];
         var asgEl = $("pfMaintAssigned");
-        if (created && (asgEl || pfBefore || pfAfter)) {
+        var rc = pfHolder("maint");
+        if (created && (asgEl || rc.data)) {
           created.assignedTo = (asgEl && asgEl.value || "").trim();
-          if (pfBefore) created.photoBefore = pfBefore;
-          if (pfAfter) created.photoAfter = pfAfter;
+          if (rc.data) { created.receipt = rc.data; created.receiptName = rc.name; created.receiptType = rc.type; }
           await saveMaintenanceTicketCloud(created, "تعديل", null);
-          pfBefore = ""; pfAfter = "";
           if (asgEl) asgEl.value = "";
-          var i1 = $("pfMaintBefore"), i2 = $("pfMaintAfter");
-          if (i1) i1.value = ""; if (i2) i2.value = "";
+          var i = $("pfMaintRcpt"); if (i) i.value = "";
+          var n = $("pfMaintRcptNote"); if (n) { n.textContent = "ارفع صورة الفاتورة أو إيصال الدفع، أو ملف PDF."; n.style.color = "#64748b"; }
+          pfHolder("maint").data = ""; pfHolder("maint").name = ""; pfHolder("maint").type = "";
           try { refreshAllUI(); } catch (e) {}
         }
       } catch (e) { console.warn("pf maint", e); }
@@ -462,19 +801,32 @@
             d.textContent = "🔧 هيصلحه: " + t.assignedTo;
             el.appendChild(d);
           }
-          [["photoBefore", "قبل"], ["photoAfter", "بعد"]].forEach(function (pair) {
-            if (t[pair[0]] && !el.querySelector(".pf-mp-" + pair[0])) {
-              var im = document.createElement("img");
-              im.className = "pf-mp-" + pair[0];
-              im.src = t[pair[0]];
-              im.title = pair[1];
-              im.style.cssText = "width:62px;height:62px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;margin-top:4px;margin-inline-end:4px;";
-              el.appendChild(im);
-            }
-          });
+          if (t.receipt && !el.querySelector(".pf-receipt")) {
+            el.appendChild(pfReceiptChip({ data: t.receipt, name: t.receiptName, type: t.receiptType }, "فاتورة / إيصال الدفع"));
+          }
         });
       } catch (e) { console.warn("pf maint render", e); }
     };
+  }
+
+  function pfReceiptChip(obj, title) {
+    var box = document.createElement("div");
+    box.style.cssText = "margin-top:6px;";
+    var chip = document.createElement("div");
+    chip.className = "pf-receipt";
+    chip.style.cssText = "display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;cursor:pointer;font-size:11px;color:#0f172a;font-weight:800;";
+    chip.textContent = "📎 " + (title || "فاتورة / إيصال الدفع") + (obj.name ? ": " + obj.name : "");
+    chip.onclick = function () { pfShowFile(obj, title); };
+    box.appendChild(chip);
+    var isImg = (obj.type || "").indexOf("image") === 0 || (obj.data || "").indexOf("data:image") === 0;
+    if (isImg) {
+      var im = document.createElement("img");
+      im.src = obj.data;
+      im.style.cssText = "display:block;width:64px;height:64px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;margin-top:4px;cursor:zoom-in;";
+      im.onclick = function () { pfShowFile(obj, title); };
+      box.appendChild(im);
+    }
+    return box;
   }
 
   /* ---------- view hooks ---------- */
