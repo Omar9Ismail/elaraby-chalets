@@ -292,7 +292,7 @@
 
   /* ---------- 10) chalet photos: no logo, no repeated hint ---------- */
   function decorateCatalog() {
-    var box = $("catalogCardsContainer");
+    var box = $("catalogCardsContainer") || document.getElementById("viewCatalog") || document;
     if (!box) return;
     var imgs = box.querySelectorAll("img");
     Array.prototype.forEach.call(imgs, function (img) {
@@ -300,11 +300,11 @@
       if (!host) return;
       var card = host;
       for (var k = 0; k < 4 && card && card !== box; k++) {
-        if ((card.textContent || "").indexOf("0 صور محفوظة") >= 0) break;
+        if ((card.textContent || "").indexOf("0 صور") >= 0) break;
         card = card.parentNode;
       }
       if (!card || card === box) return;
-      if ((card.textContent || "").indexOf("0 صور محفوظة") < 0) return;
+      if ((card.textContent || "").indexOf("0 صور") < 0) return;
       if (card.querySelector(".pf-noimg")) return;
       var ph = document.createElement("div");
       ph.className = "pf-noimg";
