@@ -17,16 +17,16 @@ jobs:
         run: |
           git checkout 77effdd99d3ebeb59b2d9efc6a3f4733a759d148^ -- index.html
           python3 - <<'PY'
+          import re
           p = 'index.html'
           s = open(p, encoding='utf-8').read()
-          tag = '<script src="14p-pro-fixes.js?v=5"></script>'
-          if '14p-pro-fixes' not in s:
-              s = s.replace('</body>', tag + '</body>')
+          s = re.sub(r'<script src="14p-pro-fixes\.js\?v=\d+"></script>\s*', '', s)
+          s = s.replace('</body>', '<script src="14p-pro-fixes.js?v=6"></script></body>')
           open(p, 'w', encoding='utf-8').write(s)
-          print('bytes', len(s.encode()))
+          print('bytes', len(s.encode()), 'tags', s.count('14p-pro-fixes'))
           PY
           git config user.email "actions@github.com"
           git config user.name "restore-bot"
           git add index.html
-          git diff --cached --quiet || git commit -m "restore index.html to original and load the Pro fix pack"
+          git diff --cached --quiet || git commit -m "index.html: load Pro fix pack v6"
           git push
