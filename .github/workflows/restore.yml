@@ -1,0 +1,32 @@
+name: restore-index
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/restore.yml'
+permissions:
+  contents: write
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Restore index.html and add the fix-pack tag
+        run: |
+          git checkout 77effdd99d3ebeb59b2d9efc6a3f4733a759d148^ -- index.html
+          python3 - <<'PY'
+          p = 'index.html'
+          s = open(p, encoding='utf-8').read()
+          tag = '<script src="14p-pro-fixes.js?v=5"></script>'
+          if '14p-pro-fixes' not in s:
+              s = s.replace('</body>', tag + '</body>')
+          open(p, 'w', encoding='utf-8').write(s)
+          print('bytes', len(s.encode()))
+          PY
+          git config user.email "actions@github.com"
+          git config user.name "restore-bot"
+          git add index.html
+          git diff --cached --quiet || git commit -m "restore index.html to original and load the Pro fix pack"
+          git push
